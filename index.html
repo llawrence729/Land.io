@@ -319,7 +319,33 @@ Use code with caution.
 attempts++;
 }
 }
-updateUIDom();
+function updateUIDom() {
+    const totalPixels = MAP_WIDTH * MAP_HEIGHT;
+    // FIXED: Added [1] to pull your faction's specific data out of the objects
+    document.getElementById('player-troops').innerText = Math.floor(totalTroops[1]).toLocaleString();
+    document.getElementById('player-land').innerText = ((landCounts[1] / totalPixels) * 100).toFixed(1) + '%';
+
+    // Sort leaderboard calculations dynamically
+    let sortedList = Object.keys(factions)
+        .filter(id => id !== "0")
+        .map(id => ({
+            id: id,
+            name: factions[id].name,
+            color: factions[id].color,
+            land: ((landCounts[id] / totalPixels) * 100).toFixed(1)
+        }))
+        .sort((a, b) => b.land - a.land);
+
+    let html = "";
+    sortedList.forEach((item) => {
+        html += `<div class="lb-item" style="border-left: 4px solid ${item.color}; background: rgba(255,255,255,0.03);">
+            <span>${item.name}</span>
+            <span>${item.land}%</span>
+        </div>`;
+    });
+    document.getElementById('lb-content').innerHTML = html;
+}
+
 }, 100);
 function updateUIDom() {
 const totalPixels = MAP_WIDTH * MAP_HEIGHT;
