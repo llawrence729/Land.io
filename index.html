@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Territorial Clone</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #111;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            z-index: 10;
+            background: rgba(0,0,0,0.85);
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            pointer-events: auto;
+            width: 240px;
+        }
+
+        h3 { margin: 0 0 10px 0; font-size: 1.1rem; color: #00e5ff; }
+        
+        .stat-line {
+            display: flex;
+            justify-content: space-between;
+            margin: 5px 0;
+            font-size: 0.9rem;
+        }
+
+        .slider-container {
+            margin-top: 15px;
+        }
+
+        label { display: block; font-size: 0.8rem; margin-bottom: 5px; color: #aaa; }
+        
+        input[type=range] {
+            width: 100%;
+            accent-color: #00e5ff;
+        }
+
+        #leaderboard {
+            position: absolute;
+            top: 15px;
+            right: 15px;
+            background: rgba(0,0,0,0.85);
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            font-size: 0.85rem;
+            width: 180px;
+        }
+
+        .lb-item {
+            display: flex;
+            justify-content: space-between;
+            margin: 4px 0;
+            padding: 2px 5px;
+            border-radius: 4px;
+        }
+
+        #game-canvas {
+            display: block;
+            cursor: crosshair;
+        }
+
+        #msg-overlay {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.8);
+            padding: 10px 20px;
+            border-radius: 20px;
+            pointer-events: none;
+            font-weight: bold;
+            letter-spacing: 1px;
+            border: 1px solid #444;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h3>Territorium</h3>
+        <div class="stat-line"><span>Your Troops:</span> <span id="player-troops" style="color:#00e5ff; font-weight:bold;">0</span></div>
+        <div class="stat-line"><span>Land Owned:</span> <span id="player-land">0%</span></div>
+        
+        <div class="slider-container">
+            <label id="attack-label">Attack Force: 50%</label>
+            <input type="range" id="attack-percentage" min="10" max="100" value="50">
+        </div>
+        <div style="font-size:0.75rem; color:#777; margin-top:10px; line-height:1.3;">
+            Click your land, then drag or click neighboring pixels to expand your territory.
+        </div>
+    </div>
+
+    <div id="leaderboard">
+        <h3>Leaderboard</h3>
+        <div id="lb-content"></div>
+    </div>
+
+    <div id="msg-overlay">Click anywhere to drop your starting capital!</div>
+
+    <canvas id="game-canvas"></canvas>
+
+<script>
+const canvas = document.getElementById('game-canvas');
+const ctx = canvas.getContext('2d');
+
+// Size setup (Game map resolution is smaller than screens for calculation performance)
+const MAP_WIDTH = 400;
+const MAP_HEIGHT = 250;
+
+// Force screen adaptation
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// Grid representation of pixels
+// 0 = Neutral, 1 = Player (Cyan), 2 = Bot Red, 3 = Bot Green, 4 = Bot Yellow
+const grid = new Uint8Array(MAP_WIDTH * MAP_HEIGHT);
+const troops = new Float32Array(MAP_WIDTH * MAP_HEIGHT);
+
+// Factions config
+const factions = {
+    0: { name: "Neutral", color: "#222222", isAlive: true },
+    1: { name: "You (Cyan)", color: "#00e5ff", isAlive: true },
+    2: { name: "Red Menace", color: "#ff1744", isAlive: true },
+    3: { name: "Green Empire", color: "#00e676", isAlive: true },
+    4: { name: "Yellow Dusk", color: "#ffea00", isAlive: true }
+};
+
+let gameStarted = false;
+let playerSpawned = false;
+let attackPercentage = 0.5;
+
+// Tracks total owned pixels to speed up balance computations
+let landCounts = { 0: MAP_WIDTH * MAP_HEIGHT, 1: 0, 2: 0, 3: 0, 4: 0 };
+let totalTroops = { 1: 0, 2: 0, 3: 0, 4: 0 };
+
+// Initialize Sliders
+document.getElementById('attack-percentage').addEventListener('input', (e) => {
+    attackPercentage = e.target.value / 100;
+    document.getElementById('attack-label').innerText = `Attack Force: ${e.target.value}%`;
+});
+
+// Setup Initial AI locations secretly
+function spawnAI(id) {
+    let x, y, idx;
+    do {
+        x = Math.floor(Math.random() * (MAP_WIDTH - 40)) + 20;
+        y = Math.floor(Math.random() * (MAP_HEIGHT - 40)) + 20;
+        idx = y * MAP_WIDTH + x;
+    } while (grid[idx] !== 0);
+
+    claimPixel(x, y, id, 100);
+}
+
+function claimPixel(x, y, factionId, initialTroops = 1) {
+    if (x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT) return;
+    const idx = y * MAP_WIDTH + x;
+    const oldOwner = grid[idx];
+    
+    if (oldOwner === factionId) return;
+
+    grid[idx] = factionId;
+    troops[idx] = initialTroops;
+
+    landCounts[oldOwner]--;
+    landCounts[factionId]++;
+}
+
+// Coordinate mapping from screen context to backing grid array
+function getGridPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = MAP_WIDTH / canvas.width;
+    const scaleY = MAP_HEIGHT / canvas.height;
+    return {
+        x: Math.floor((e.clientX - rect.left) * scaleX),
+        y: Math.floor((e.clientY - rect.top) * scaleY)
+    };
+}
+
+// Handle Interactions
+window.addEventListener('mousedown', (e) => {
+    const pos = getGridPos(e);
+    
+    if (!playerSpawned) {
+        // First click spawns the player capital
+        claimPixel(pos.x, pos.y, 1, 150);
+        playerSpawned = true;
+        
+        // Spawn AI Opponents immediately after player choice
+        spawnAI(2);
+        spawnAI(3);
+        spawnAI(4);
+        
+        document.getElementById('msg-overlay').style.display = 'none';
+        gameStarted = true;
+        return;
+    }
+
+    // Logic for attacking or moving troops
+    handleAttackInteractions(pos.x, pos.y);
+});
+
+// Basic pathfinding-free vector expansion attack mechanic
+function handleAttackInteractions(targetX, targetY) {
+    // Locate the closest owned tile to direct troops out from
+    let closestDist = Infinity;
+    let originX = -1, originY = -1;
+
+    for (let y = 0; y < MAP_HEIGHT; y++) {
+        for (let x = 0; x < MAP_WIDTH; x++) {
+            if (grid[y * MAP_WIDTH + x] === 1) {
+                let dist = Math.hypot(targetX - x, targetY - y);
+                if (dist < closestDist) {
+                    closestDist = dist;
+                    originX = x;
+                    originY = y;
+                }
+            }
+        }
+    }
+
+    if (originX !== -1 && closestDist < 60) { 
+        executeAttack(originX, originY, targetX, targetY, 1, attackPercentage);
+    }
+}
+
+function executeAttack(x1, y1, x2, y2, factionId, percent) {
+    const originIdx = y1 * MAP_WIDTH + x1;
+    const availableTroops = troops[originIdx];
+    if (availableTroops < 10) return; // Need minimal force buffer to march
+
+    const launchingForce = Math.floor(availableTroops * percent);
+    troops[originIdx] -= launchingForce;
+
+    // Line drawing execution sequence to travel along vector steps
+    let cx = x1;
+    let cy = y1;
+    const dx = Math.abs(x2 - x1);
+    const dy = Math.abs(y2 - y1);
+    const sx = (x1 < x2) ? 1 : -1;
+    const sy = (y1 < y2) ? 1 : -1;
+    let err = dx - dy;
+
+    let attackForceRemaining = launchingForce;
+
+    while (true) {
+        const currentIdx = cy * MAP_WIDTH + cx;
+        const currentOwner = grid[currentIdx];
+
+        if (currentOwner !== factionId) {
+            if (troops[currentIdx] < attackForceRemaining) {
+                attackForceRemaining -= troops[currentIdx];
+                claimPixel(cx, cy, factionId, attackForceRemaining);
+            } else {
+                troops[currentIdx] -= attackForceRemaining;
+                break; // Attack group neutralized by defensive grid
+            }
+        } else {
+            // Reinforce own tiles as marching through them
+            troops[currentIdx] += attackForceRemaining * 0.1;
+            attackForceRemaining *= 0.9;
+        }
+
+        if ((cx === x2 && cy === y2) || attackForceRemaining <= 1) break;
+        
+        const e2 = 2 * err;
+        if (e2 > -dy) { err -= dy; cx += sx; }
+        if (e2 < dx) { err += dx; cy += sy; }
+    }
+}
+
+// Core Simulation loop ticker
+setInterval(() => {
+    if (!gameStarted) return;
+
+    // 1. Passive Troop Growth based on current controlled land mass
+    totalTroops = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    for (let i = 0; i < grid.length; i++) {
+        const owner = grid[i];
+        if (owner !== 0) {
+            // Slower growth cap limit at larger capacities
+            troops[i] += 0.08; 
+            if (troops[i] > 250) troops[i] = 250;
+            totalTroops[owner] += Math.floor(troops[i]);
+        }
+    }
+
+    // 2. Simple Autonomous Behavior Profiles for AI Nodes
+    for (let id = 2; id <= 4; id++) {
+        if (landCounts[id] === 0) continue;
+
+        // Pick a random pixel belonging to the bot to process an offensive choice from
+        let attempts = 0;
+        while (attempts < 20) {
+            let rx = Math.floor(Math.random() * MAP_WIDTH);
+            let ry = Math.floor(Math.random() * MAP_HEIGHT);
+            let idx = ry * MAP_WIDTH + rx;
+
+            if (grid[idx] === id && troops[idx] > 40) {
+                // Find neighboring hostile target space context
+                let targetX = rx + Math.floor(Math.random() * 31) - 15;
+                let targetY = ry + Math.floor(Math.random() * 31) - 15;
+                executeAttack(rx, ry, targetX, targetY, id, 0.55);
+                break;
+            }
+Use code with caution.
+attempts++;
+}
+}
+updateUIDom();
+}, 100);
+function updateUIDom() {
+const totalPixels = MAP_WIDTH * MAP_HEIGHT;
+document.getElementById('player-troops').innerText = Math.floor(totalTroops[1]).toLocaleString();
+document.getElementById('player-land').innerText = ((landCounts[1] / totalPixels) * 100).toFixed(1) + '%';
+// Sort leaderboard calculations dynamically
+let sortedList = Object.keys(factions)
+.filter(id => id !== "0")
+.map(id => ({
+id: id,
+name: factions[id].name,
+color: factions[id].color,
+land: ((landCounts[id] / totalPixels) * 100).toFixed(1)
+}))
+.sort((a, b) => b.land - a.land);
+let html = "";
+sortedList.forEach((item) => {
+html += <div class="lb-item" style="border-left: 4px solid ${item.color}; background: rgba(255,255,255,0.03);"> <span>${item.name}</span> <span>${item.land}%</span> </div>;
+});
+document.getElementById('lb-content').innerHTML = html;
+}
+// Canvas Frame Pipeline Engine Updates
+function render() {
+ctx.fillStyle = "#151515";
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+const cellW = canvas.width / MAP_WIDTH;
+const cellH = canvas.height / MAP_HEIGHT;
+// Render engine translates matrix nodes directly into filled viewports on loop
+for (let y = 0; y < MAP_HEIGHT; y++) {
+for (let x = 0; x < MAP_WIDTH; x++) {
+const idx = y * MAP_WIDTH + x;
+const owner = grid[idx];
+if (owner !== 0) {
+ctx.fillStyle = factions[owner].color;
+ctx.fillRect(x * cellW, y * cellH, cellW + 0.4, cellH + 0.4); // Overlap slightly to prevent visual subpixel gaps
+}
+}
+}
+requestAnimationFrame(render);
+}
+// Window rescaling handler properties
+window.addEventListener('resize', () => {
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+});
+// Run rendering loops immediately
+render();
